@@ -1,11 +1,76 @@
-const { GoogleGenAI } = require("@google/genai")
 const { z } = require("zod")
 const { zodToJsonSchema } = require("zod-to-json-schema")
 const puppeteer = require("puppeteer")
 
-const ai = new GoogleGenAI({
-    apiKey: process.env.GOOGLE_GENAI_API_KEY
-})
+const GROK_API_URL = process.env.GROK_API_URL || "https://api.x.ai/v1/chat/completions"
+const GROK_MODEL = process.env.GROK_MODEL || "grok-3-mini-beta"
+
+function extractJsonFromContent(content) {
+    if (!content || typeof content !== "string") {
+        throw new Error("Empty response content from Grok API")
+    }
+
+    const trimmedContent = content.trim()
+
+    try {
+        return JSON.parse(trimmedContent)
+    } catch (error) {
+        const markdownJsonMatch = trimmedContent.match(/```(?:json)?\s*([\s\S]*?)```/i)
+        if (markdownJsonMatch?.[1]) {
+            return JSON.parse(markdownJsonMatch[1].trim())
+        }
+
+        const firstCurly = trimmedContent.indexOf("{")
+        const lastCurly = trimmedContent.lastIndexOf("}")
+        if (firstCurly !== -1 && lastCurly !== -1 && lastCurly > firstCurly) {
+            return JSON.parse(trimmedContent.slice(firstCurly, lastCurly + 1))
+        }
+
+        throw error
+    }
+}
+
+async function callGrokForJson(userPrompt, responseSchema) {
+    const apiKey = process.env.GROQ_API_KEY || process.env.GROK_API_KEY
+
+    if (!apiKey) {
+        throw new Error("Missing GROQ_API_KEY in environment variables")
+    }
+
+    const response = await fetch(GROK_API_URL, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+            model: GROK_MODEL,
+            temperature: 0.2,
+            response_format: { type: "json_object" },
+            messages: [
+                {
+                    role: "system",
+                    content: "You are a structured data assistant. Return valid JSON only, matching the requested shape."
+                },
+                {
+                    role: "user",
+                    content: userPrompt
+                }
+            ]
+        })
+    })
+
+    if (!response.ok) {
+        const errorBody = await response.text()
+        throw new Error(`Grok API error (${response.status}): ${errorBody}`)
+    }
+
+    const data = await response.json()
+    const rawContent = data?.choices?.[0]?.message?.content
+    const parsed = extractJsonFromContent(rawContent)
+
+    return responseSchema.parse(parsed)
+}
 
 
 const interviewReportSchema = z.object({
@@ -22,7 +87,7 @@ const interviewReportSchema = z.object({
     })).describe("Behavioral questions that can be asked in the interview along with their intention and how to answer them"),
     skillGaps: z.array(z.object({
         skill: z.string().describe("The skill which the candidate is lacking"),
-        severity: z.enum([ "low", "medium", "high" ]).describe("The severity of this skill gap, i.e. how important is this skill for the job and how much it can impact the candidate's chances")
+        severity: z.enum(["low", "medium", "high"]).describe("The severity of this skill gap, i.e. how important is this skill for the job and how much it can impact the candidate's chances")
     })).describe("List of skill gaps in the candidate's profile along with their severity"),
     preparationPlan: z.array(z.object({
         day: z.number().describe("The day number in the preparation plan, starting from 1"),
@@ -41,16 +106,10 @@ async function generateInterviewReport({ resume, selfDescription, jobDescription
                         Job Description: ${jobDescription}
 `
 
-    const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: prompt,
-        config: {
-            responseMimeType: "application/json",
-            responseSchema: zodToJsonSchema(interviewReportSchema),
-        }
-    })
+    const schemaJson = JSON.stringify(zodToJsonSchema(interviewReportSchema), null, 2)
+    const promptWithSchema = `${prompt}\n\nReturn a JSON object that matches this JSON schema exactly:\n${schemaJson}`
 
-    return JSON.parse(response.text)
+    return callGrokForJson(promptWithSchema, interviewReportSchema)
 
 
 }
@@ -95,17 +154,10 @@ async function generateResumePdf({ resume, selfDescription, jobDescription }) {
                         The resume should not be so lengthy, it should ideally be 1-2 pages long when converted to PDF. Focus on quality rather than quantity and make sure to include all the relevant information that can increase the candidate's chances of getting an interview call for the given job description.
                     `
 
-    const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: prompt,
-        config: {
-            responseMimeType: "application/json",
-            responseSchema: zodToJsonSchema(resumePdfSchema),
-        }
-    })
+    const schemaJson = JSON.stringify(zodToJsonSchema(resumePdfSchema), null, 2)
+    const promptWithSchema = `${prompt}\n\nReturn a JSON object that matches this JSON schema exactly:\n${schemaJson}`
 
-
-    const jsonContent = JSON.parse(response.text)
+    const jsonContent = await callGrokForJson(promptWithSchema, resumePdfSchema)
 
     const pdfBuffer = await generatePdfFromHtml(jsonContent.html)
 

@@ -19,6 +19,20 @@ authRouter.post("/register", authController.registerUserController)
  */
 authRouter.post("/login", authController.loginUserController)
 
+/**
+ * @route GET /api/auth/google/client-id
+ * @description return configured Google client id for frontend.
+ * @access Public
+ */
+authRouter.get("/google/client-id", authController.googleClientIdController)
+
+/**
+ * @route POST /api/auth/google
+ * @description login/register with google credential token.
+ * @access Public
+ */
+authRouter.post("/google", authController.googleLoginController)
+
 
 /**
  * @route GET /api/auth/logout

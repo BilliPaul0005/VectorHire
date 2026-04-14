@@ -39,6 +39,24 @@ export async function login({ email, password }) {
 
 }
 
+export async function getGoogleClientId() {
+    try {
+        const response = await api.get("/api/auth/google/client-id")
+        return response.data
+    } catch (err) {
+        console.log(err)
+    }
+}
+
+export async function googleLogin({ credential }) {
+    try {
+        const response = await api.post("/api/auth/google", { credential })
+        return response.data
+    } catch (err) {
+        console.log(err)
+    }
+}
+
 export async function logout() {
     try {
 
